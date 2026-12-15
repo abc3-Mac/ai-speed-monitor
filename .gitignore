@@ -1,0 +1,6 @@
+state.json*
+token
+config.json
+__pycache__/
+*.err
+.DS_Store

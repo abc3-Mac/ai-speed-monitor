@@ -11,8 +11,18 @@ struct Host: Decodable, Identifiable {
     let in_tok: Double; let out_tok: Double; let cached_tok: Double?
     let last_write: Double; let avg_write: Double; let live_write: Double
     let phase: String; let seen_ago: Double?; let recent_n: Int; let recent_out: Double
-    let periods: [String: [Double]]?
+    let periods: [String: [Double]]?; let mem: Mem?
     var id: String { name }
+}
+struct Mem: Decodable {
+    let size: Double?; let vram: Double?; let gpu_temp: Double?
+    /// "22% graphics · 61 °C"; empty when the server reports nothing.
+    var text: String {
+        var a: [String] = []
+        if let s = size, s > 0 { a.append(String(format: "%.0f%% graphics", (vram ?? 0) / s * 100)) }
+        if let t = gpu_temp { a.append(String(format: "%.0f °C", t)) }
+        return a.isEmpty ? "" : " · " + a.joined(separator: " · ")
+    }
 }
 struct Price: Decodable { let name: String; let `in`: Double; let out: Double; let cached: Double? }
 struct Prices: Decodable { let models: [Price] }
@@ -82,7 +92,7 @@ struct Row: View {
                           Text("tok/s").font(.system(size: 10)).foregroundStyle(.secondary) }
                 else { Text(idle(h.seen_ago ?? 0)).font(.system(size: 11)).foregroundStyle(.secondary) }
             }
-            if showModel { Text(h.model).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1) }
+            if showModel { Text(h.model + (h.mem?.text ?? "")).font(.system(size: 10)).foregroundStyle((h.mem?.gpu_temp ?? 0) >= 80 ? Color.red : Color.secondary).lineLimit(1).minimumScaleFactor(0.8) }
             if showTokens { Text("read \(short(t[0]))\(t[2] > 0 ? " · re-used \(short(t[2]))" : "") · wrote \(short(t[1]))").font(.system(size: 10)).foregroundStyle(.secondary) }
             if showCosts { Line(label: PERIODS.first { $0.key == machinePeriod }?.name ?? "", t: t, prices: prices) }
         }

@@ -10,7 +10,7 @@
 
 llama.cpp (and Ollama's llama.cpp runner) print timing lines for every request; Ollama's MLX runner on Apple
 silicon does not, so for it the figures are worked out from the token counts and time stamps it does log.
-Nothing is asked of the model server itself, so the monitor costs it nothing.
+The model server itself is only asked what it has loaded (Ollama's /api/ps), so the monitor costs it nothing.
 Folder: $AIMON_HOME (default ~/aimon) holds config.json, state.json and, if other machines push, token.
 """
 import json, os, re, subprocess, sys, threading, time, urllib.request
@@ -36,11 +36,57 @@ def host(name):
         h = HOSTS[name] = {"name": name, "model": "", "since": time.time(), "in_tok": 0, "cached_tok": 0, "out_tok": 0, "in_ms": 0.0,
                            "out_ms": 0.0, "requests": 0, "last_write": 0.0, "last_read": 0.0, "live_write": 0.0,
                            "live_read": 0.0, "phase": "idle", "running": {}, "recent": [], "last_seen": 0.0,
-                           "write_max": 20, "read_max": 300, "days": {}}
+                           "write_max": 20, "read_max": 300, "days": {}, "peaks": {}, "mem": None}
     return h
 
 
 def day(ts): return time.strftime("%Y-%m-%d", time.localtime(ts))
+
+
+def peak(h, ts, k, n, ms, tps):
+    """Keep each day's highest speed (k = 0 writing, 1 reading) for the gauge; very short replies say nothing."""
+    if n >= (20, 100)[k] and ms >= 200:
+        p = h["peaks"].setdefault(day(ts), [0, 0]); p[k] = max(p[k], tps)
+
+
+def scale(h, k, now):
+    """Top of the gauge: the figure in config.json, or the next round number above the past week's highest speed."""
+    floor = h[("write_max", "read_max")[k]]
+    top = max((p[k] for d, p in h["peaks"].items() if d >= day(now - 6 * 86400)), default=0)
+    if top <= floor: return floor
+    unit = 10 ** (len(str(int(top))) - 1)
+    return next((int(unit * m) for m in (1, 1.5, 2, 3, 4, 5, 6, 8) if unit * m >= top), unit * 10)
+
+
+def ollama_mem(base):
+    """What Ollama says is loaded (its /api/ps; asking does not touch the model) and, with an NVIDIA card, its state."""
+    out = None
+    try:
+        ms = json.load(urllib.request.urlopen(base + "/api/ps", timeout=5)).get("models") or []
+        if ms:
+            m = max(ms, key=lambda x: x.get("size", 0))
+            out = {"size": m.get("size", 0), "vram": m.get("size_vram", 0), "ctx": m.get("context_length", 0)}
+    except Exception: pass
+    try:
+        g = subprocess.run(["nvidia-smi", "--query-gpu=temperature.gpu,memory.used,memory.total", "--format=csv,noheader,nounits"],
+                           capture_output=True, text=True, timeout=10).stdout.strip().splitlines()
+        if g:
+            t, u, tot = (int(float(x)) for x in g[0].split(","))
+            out = {**(out or {}), "gpu_temp": t, "gpu_used": u * 2**20, "gpu_total": tot * 2**20}
+    except (OSError, ValueError, subprocess.SubprocessError): pass
+    return out
+
+
+def set_mem(name, mem):
+    """Numbers only: this may have come over the network."""
+    keys = ("size", "vram", "ctx", "gpu_temp", "gpu_used", "gpu_total")
+    clean = {k: int(mem[k]) for k in keys if isinstance(mem.get(k), (int, float))} if isinstance(mem, dict) else None
+    with LOCK: host(name)["mem"] = clean or None
+
+
+def watch_mem(name, base):
+    while True:
+        set_mem(name, ollama_mem(base)); time.sleep(15)
 
 
 def periods(days, now):
@@ -71,14 +117,14 @@ def feed(name, line, ts=None):
                 h["phase"] = "idle"; h["live_write"] = h["live_read"] = 0.0
         elif (m := RE_READ.search(line)):
             ms, n, tps = float(m.group(1)), int(m.group(2)), float(m.group(3))
-            h["in_tok"] += n; h["in_ms"] += ms; h["last_read"] = tps
+            h["in_tok"] += n; h["in_ms"] += ms; h["last_read"] = tps; peak(h, ts, 1, n, ms, tps)
             c = int(r.group(1)) if (r := RE_REUSED.search(line)) else 0
             h["cached_tok"] += c
             d = h.setdefault("days", {}).setdefault(day(ts), [0, 0, 0]); d += [0] * (3 - len(d))
             d[0] += n; d[2] += c
         elif (m := RE_WRITE.search(line)):
             ms, n, tps = float(m.group(1)), int(m.group(2)), float(m.group(3))
-            h["out_tok"] += n; h["out_ms"] += ms; h["last_write"] = tps; h["requests"] += 1
+            h["out_tok"] += n; h["out_ms"] += ms; h["last_write"] = tps; h["requests"] += 1; peak(h, ts, 0, n, ms, tps)
             h.setdefault("days", {}).setdefault(day(ts), [0, 0, 0])[1] += n
             h["recent"].append([ts, n, round(tps, 1)]); h["recent"] = h["recent"][-400:]
         elif (m := RE_LIVE_R.search(line)):
@@ -96,7 +142,8 @@ def snapshot():
             for k in stale: h["running"].pop(k)
             rec = [r for r in h["recent"] if now - r[0] <= 300]
             out.append({**{k: h[k] for k in ("name", "model", "since", "in_tok", "cached_tok", "out_tok", "requests", "last_write",
-                                             "last_read", "live_write", "live_read", "write_max", "read_max")},
+                                             "last_read", "live_write", "live_read", "mem")},
+                        "write_max": scale(h, 0, now), "read_max": scale(h, 1, now),
                         "phase": h["phase"] if h["running"] else "idle", "running": len(h["running"]),
                         "avg_write": round(h["out_tok"] / h["out_ms"] * 1000, 1) if h["out_ms"] else 0,
                         "avg_read": round(h["in_tok"] / h["in_ms"] * 1000, 1) if h["in_ms"] else 0,
@@ -158,6 +205,7 @@ class H(BaseHTTPRequestHandler):
         name = str(d.get("name", ""))[:40]
         if name in ALLOWED_PUSH:
             with LOCK: host(name)["last_seen"] = time.time()
+            if "mem" in d: set_mem(name, d["mem"])
             for line in d.get("lines", [])[:2000]:
                 feed(name, str(line)[:600])
         self.send(200, "{}")
@@ -175,6 +223,8 @@ def serve():
             threading.Thread(target=tail_journal, args=(name, c["journal_unit"]), daemon=True).start()
         if c.get("mlx_log"):
             threading.Thread(target=tail_mlx, args=(name, os.path.expanduser(c["mlx_log"])), daemon=True).start()
+        if c.get("ollama"):
+            threading.Thread(target=watch_mem, args=(name, c["ollama"]), daemon=True).start()
     def saver():
         while True:
             time.sleep(30); save()
@@ -262,11 +312,14 @@ def pushmlx(name, url, logfile):
     token = open(HOME + "/token").read().strip()
     buf, lock, mlx = [], threading.Lock(), Mlx()
     def sender():
+        n, mem = 0, None
         while True:
             time.sleep(2)
+            if n % 8 == 0: mem = ollama_mem(os.environ.get("AIMON_OLLAMA", "http://127.0.0.1:11434"))
+            n += 1
             with lock: lines = buf[:]; buf.clear()
             try:
-                req = urllib.request.Request(url, json.dumps({"name": name, "lines": lines}).encode(),
+                req = urllib.request.Request(url, json.dumps({"name": name, "lines": lines, "mem": mem}).encode(),
                                              {"Content-Type": "application/json", "X-Aimon-Token": token})
                 urllib.request.urlopen(req, timeout=10).read()
             except Exception:

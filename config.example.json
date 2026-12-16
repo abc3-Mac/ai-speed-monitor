@@ -3,6 +3,7 @@
     "Mac": {
       "model": "your model · Ollama (MLX) · your chip",
       "mlx_log": "/opt/homebrew/var/log/ollama.log",
+      "ollama": "http://127.0.0.1:11434",
       "write_max": 150,
       "read_max": 2000
     }

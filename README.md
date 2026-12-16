@@ -21,6 +21,11 @@ For each machine: whether it is busy, the writing speed in tokens a second, the 
 re-used and written, and the dollar figure at each Claude model in `config.json`. Below that: totals for today, this week
 (from Monday), this calendar month and all time.
 
+The web page also shows how much of the model is in graphics memory and how much in main memory (from Ollama's
+`/api/ps`, asked every 15 seconds; set `ollama` in `config.json`), and, where `nvidia-smi` is installed, the card's
+temperature and memory. The card figures have only been tested with a simulated card. The gauges start at `write_max`
+and `read_max` and grow to fit the past week's highest speed.
+
 "Re-used" is the part of a prompt the server had already read for an earlier request and did not read again. It is
 priced at the model's lower rate for cached input (`cached` in `config.json`). Only Ollama's MLX runner reports it here;
 llama.cpp's timing lines count just the tokens it processed, so those machines show no re-used figure.

@@ -23,7 +23,9 @@ re-used and written, and the dollar figure at each Claude model in `config.json`
 
 The web page also shows how much of the model is in graphics memory and how much in main memory (from Ollama's
 `/api/ps`, asked every 15 seconds; set `ollama` in `config.json`), and, where `nvidia-smi` is installed, the card's
-temperature and memory. The card figures have only been tested with a simulated card. The gauges start at `write_max`
+temperature and memory. For a llama.cpp server on Linux with AMD graphics, `aimon.py push` reads the
+same from `/proc` when all layers are on graphics. The temperature turns red at 80 °C, or at `hot` in `config.json`.
+The NVIDIA figures have only been tested with a simulated card. The gauges start at `write_max`
 and `read_max` and grow to fit the past week's highest speed.
 
 "Re-used" is the part of a prompt the server had already read for an earlier request and did not read again. It is

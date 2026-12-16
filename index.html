@@ -22,10 +22,10 @@ const f=n=>n>=1e6?(n/1e6).toFixed(2)+"M":n>=1e3?(n/1e3).toFixed(1)+"k":String(n)
 function gauge(v,max,col){const p=Math.max(0,Math.min(1,v/max)),r=70,c=Math.PI*r;
  return `<svg viewBox="0 0 180 104" width="180"><path d="M20 94 A70 70 0 0 1 160 94" fill="none" stroke="#3a3f4b" stroke-width="12" stroke-linecap="round"/>
  <path d="M20 94 A70 70 0 0 1 160 94" fill="none" stroke="${col}" stroke-width="12" stroke-linecap="round" stroke-dasharray="${c*p} ${c}"/></svg>`}
-function memory(m){if(!m)return "";const gb=b=>(b/1e9).toFixed(1)+" GB",a=[];
+function memory(m,top){if(!m)return "";const gb=b=>(b/1e9).toFixed(1)+" GB",a=[];
  if(m.size){const p=Math.round((m.vram||0)/m.size*100);a.push(p+"% on graphics · "+(100-p)+"% in main memory",gb(m.size)+" loaded");if(m.ctx)a.push("context "+m.ctx.toLocaleString())}
  if(m.gpu_total)a.push("card "+(m.gpu_used/2**30).toFixed(1)+" of "+(m.gpu_total/2**30).toFixed(0)+" GB");
- const hot=m.gpu_temp>=80;return `<div class="mu" style="margin:2px 0 10px">${a.join(" · ")}${m.gpu_temp!=null?` · <span style="${hot?"color:#ff7b72;font-weight:600":""}">${m.gpu_temp} °C${hot?" hot":""}</span>`:""}</div>`}
+ const hot=m.gpu_temp>=(top||80);return `<div class="mu" style="margin:2px 0 10px">${a.join(" · ")}${m.gpu_temp!=null?` · <span style="${hot?"color:#ff7b72;font-weight:600":""}">${m.gpu_temp} °C${hot?" hot":""}</span>`:""}</div>`}
 function card(h,prices){
  const stale=h.seen_ago===null||h.seen_ago>900, live=h.running>0;
  const w=live&&h.live_write?h.live_write:h.last_write, r=live&&h.live_read?h.live_read:h.last_read;
@@ -34,7 +34,7 @@ function card(h,prices){
  const since=new Date(h.since*1000).toLocaleDateString(undefined,{year:"numeric",month:"short",day:"numeric"});
  const rows=prices.map(p=>`<tr><td>${p.name} <span class="mu">$${p.in} in / $${p.cached??p.in} re-used / $${p.out} out per million</span></td><td>$${(h.in_tok/1e6*p.in+(h.cached_tok||0)/1e6*(p.cached??p.in)+h.out_tok/1e6*p.out).toFixed(2)}</td></tr>`).join("");
  const rec=h.recent.slice().reverse().map(x=>`<tr><td>${new Date(x[0]*1000).toLocaleTimeString()}</td><td>${x[1]} tokens</td><td>${x[2]} tok/s</td></tr>`).join("")||`<tr><td class="mu" colspan="3">No replies in the last 5 minutes.</td></tr>`;
- return `<section class="host"><h2>${h.name} <span class="mu" style="font-weight:400">${h.model}</span> ${pill}</h2>${memory(h.mem)}<div class="g">
+ return `<section class="host"><h2>${h.name} <span class="mu" style="font-weight:400">${h.model}</span> ${pill}</h2>${memory(h.mem,h.hot)}<div class="g">
  <div class="box"><div class="t">Writing speed</div>${gauge(w,h.write_max,"#7ed957")}<div class="big">${w.toFixed(1)}</div><div class="sub">${live&&h.live_write?"live":"last reply"}, tokens/s · average ${h.avg_write} · scale 0–${h.write_max}</div></div>
  <div class="box"><div class="t">Reading speed</div>${gauge(r,h.read_max,"#7fb2ff")}<div class="big">${Math.round(r)}</div><div class="sub">${live&&h.live_read?"live":"last prompt"}, tokens/s · average ${h.avg_read} · scale 0–${h.read_max}</div></div>
  <div class="box left"><div class="t">Since ${since}</div><div class="stat">${f(h.in_tok)} <span class="mu" style="font-size:.9rem;font-weight:400">tokens read</span></div>${h.cached_tok?`<div class="stat">${f(h.cached_tok)} <span class="mu" style="font-size:.9rem;font-weight:400">re-used, not read again</span></div>`:""}<div class="stat">${f(h.out_tok)} <span class="mu" style="font-size:.9rem;font-weight:400">tokens written</span></div><div class="mu">${h.requests.toLocaleString()} replies · ${h.recent_n} in the last 5 minutes</div></div>

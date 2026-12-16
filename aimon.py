@@ -77,6 +77,32 @@ def ollama_mem(base):
     return out
 
 
+def llama_mem():
+    """A llama.cpp server on this Linux box (AMD graphics): graphics memory its process holds, from /proc. The split is
+    given only when every layer was sent to graphics (-ngl 99 or more); otherwise just the temperature."""
+    import glob
+    out = {}
+    for d in glob.glob("/proc/[0-9]*"):
+        try:
+            a = open(d + "/cmdline", "rb").read().decode(errors="replace").split("\0")
+            if not a[0].endswith("llama-server"): continue
+            seen = {}
+            for f in glob.glob(d + "/fdinfo/*"):
+                t = open(f).read()
+                if (c := re.search(r"drm-client-id:\s*(\d+)", t)):
+                    seen[c[1]] = sum(int(x) * 1024 for x in re.findall(r"drm-memory-(?:vram|gtt):\s*(\d+) KiB", t))
+            used = sum(seen.values())
+            opt = {k: v for k, v in zip(a, a[1:]) if k.startswith("-")}
+            if used and opt.get("-ngl", "").isdigit() and int(opt["-ngl"]) >= 99: out.update(size=used, vram=used)
+            if opt.get("-c", "").isdigit(): out["ctx"] = int(opt["-c"]) // max(1, int(opt.get("-np", "1")))
+            break
+        except (OSError, ValueError): continue
+    for f in glob.glob("/sys/class/drm/card[0-9]/device/hwmon/hwmon*/temp1_input"):
+        try: out["gpu_temp"] = int(open(f).read()) // 1000; break
+        except (OSError, ValueError): pass
+    return out or None
+
+
 def set_mem(name, mem):
     """Numbers only: this may have come over the network."""
     keys = ("size", "vram", "ctx", "gpu_temp", "gpu_used", "gpu_total")
@@ -143,7 +169,7 @@ def snapshot():
             rec = [r for r in h["recent"] if now - r[0] <= 300]
             out.append({**{k: h[k] for k in ("name", "model", "since", "in_tok", "cached_tok", "out_tok", "requests", "last_write",
                                              "last_read", "live_write", "live_read", "mem")},
-                        "write_max": scale(h, 0, now), "read_max": scale(h, 1, now),
+                        "hot": h.get("hot", 80), "write_max": scale(h, 0, now), "read_max": scale(h, 1, now),
                         "phase": h["phase"] if h["running"] else "idle", "running": len(h["running"]),
                         "avg_write": round(h["out_tok"] / h["out_ms"] * 1000, 1) if h["out_ms"] else 0,
                         "avg_read": round(h["in_tok"] / h["in_ms"] * 1000, 1) if h["in_ms"] else 0,
@@ -218,7 +244,7 @@ def serve():
     TOKEN = open(HOME + "/token").read().strip() if os.path.exists(HOME + "/token") else None; PRICES = cfg["prices"]; ALLOWED_PUSH = set(cfg.get("push_hosts", []))
     load()
     for name, c in cfg["hosts"].items():
-        with LOCK: host(name).update({k: c[k] for k in ("model", "write_max", "read_max") if k in c})
+        with LOCK: host(name).update({k: c[k] for k in ("model", "write_max", "read_max", "hot") if k in c})
         if c.get("journal_unit"):
             threading.Thread(target=tail_journal, args=(name, c["journal_unit"]), daemon=True).start()
         if c.get("mlx_log"):
@@ -236,11 +262,14 @@ def push(name, url, cmd):
     token = open(HOME + "/token").read().strip()
     buf, lock = [], threading.Lock()
     def sender():
+        n, mem = 0, None
         while True:
             time.sleep(2)
+            if n % 8 == 0: mem = llama_mem()
+            n += 1
             with lock: lines = buf[:]; buf.clear()
             try:
-                req = urllib.request.Request(url, json.dumps({"name": name, "lines": lines}).encode(),
+                req = urllib.request.Request(url, json.dumps({"name": name, "lines": lines, "mem": mem}).encode(),
                                              {"Content-Type": "application/json", "X-Aimon-Token": token})
                 urllib.request.urlopen(req, timeout=10).read()
             except Exception:

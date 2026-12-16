@@ -11,7 +11,7 @@ struct Host: Decodable, Identifiable {
     let in_tok: Double; let out_tok: Double; let cached_tok: Double?
     let last_write: Double; let avg_write: Double; let live_write: Double
     let phase: String; let seen_ago: Double?; let recent_n: Int; let recent_out: Double
-    let periods: [String: [Double]]?; let mem: Mem?
+    let periods: [String: [Double]]?; let mem: Mem?; let hot: Double?
     var id: String { name }
 }
 struct Mem: Decodable {
@@ -92,7 +92,7 @@ struct Row: View {
                           Text("tok/s").font(.system(size: 10)).foregroundStyle(.secondary) }
                 else { Text(idle(h.seen_ago ?? 0)).font(.system(size: 11)).foregroundStyle(.secondary) }
             }
-            if showModel { Text(h.model + (h.mem?.text ?? "")).font(.system(size: 10)).foregroundStyle((h.mem?.gpu_temp ?? 0) >= 80 ? Color.red : Color.secondary).lineLimit(1).minimumScaleFactor(0.8) }
+            if showModel { Text(h.model + (h.mem?.text ?? "")).font(.system(size: 10)).foregroundStyle((h.mem?.gpu_temp ?? 0) >= (h.hot ?? 80) ? Color.red : Color.secondary).lineLimit(1).minimumScaleFactor(0.8) }
             if showTokens { Text("read \(short(t[0]))\(t[2] > 0 ? " · re-used \(short(t[2]))" : "") · wrote \(short(t[1]))").font(.system(size: 10)).foregroundStyle(.secondary) }
             if showCosts { Line(label: PERIODS.first { $0.key == machinePeriod }?.name ?? "", t: t, prices: prices) }
         }

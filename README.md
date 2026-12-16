@@ -17,9 +17,13 @@ no speed.
 
 ## What it shows
 
-For each machine: whether it is busy, the writing speed in tokens a second, the model and hardware, tokens read
-and written, and the dollar figure at each Claude model in `config.json`. Below that: totals for today, this week
+For each machine: whether it is busy, the writing speed in tokens a second, the model and hardware, tokens read,
+re-used and written, and the dollar figure at each Claude model in `config.json`. Below that: totals for today, this week
 (from Monday), this calendar month and all time.
+
+"Re-used" is the part of a prompt the server had already read for an earlier request and did not read again. It is
+priced at the model's lower rate for cached input (`cached` in `config.json`). Only Ollama's MLX runner reports it here;
+llama.cpp's timing lines count just the tokens it processed, so those machines show no re-used figure.
 
 The dollars are a rough comparison. A local token is not the same work as a Claude token, and the prices in the
 example settings were looked up on 3 November 2026. Check them before you rely on them.
@@ -67,9 +71,13 @@ defaults write io.github.abc3-mac.aipanel monitorURL http://that-machine:8099
 | LM Studio, mlx-lm server, others | not written | needs an adapter |
 
 Ollama's MLX runner prints no timing lines. The monitor works them out from three things the log does carry: the
-prompt size on the `cache hit` line, the time stamps, and the `speculative decode stats` line (tokens written =
+prompt size and re-used part on the `cache hit` line, the time stamps, and the `speculative decode stats` line (tokens written =
 iterations + accepted - 1, checked against the server's own `eval_count`). This depends on the wording of
 Ollama's log, so another version may need the patterns adjusted. They are at the top of the `Mlx` class.
+
+Updating from a copy older than 16 December 2026: it counted re-used tokens as read. Add the `cached` prices from
+`config.example.json` to your `config.json`. On a Mac that uses `mlx_log`, stop the monitor, move `state.json` aside and
+start it again; it recounts from the log, as far back as the log goes.
 
 For a server that is not listed, the simplest adapter is a small script that follows that server's log or sits
 in front of it, and prints llama.cpp-style lines; `aimon.py push` forwards any such lines:

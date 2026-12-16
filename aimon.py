@@ -20,6 +20,7 @@ HOME = os.path.expanduser(os.environ.get("AIMON_HOME", "~/aimon"))
 PORT = int(os.environ.get("AIMON_PORT", "8099"))
 BIND = os.environ.get("AIMON_BIND", "127.0.0.1")     # set to 0.0.0.0 to let other machines on the network see the page
 RE_READ = re.compile(r"prompt eval time =\s*([\d.]+) ms /\s*(\d+) tokens.*?([\d.]+) tokens per second")
+RE_REUSED = re.compile(r"reused = (\d+) tokens")     # added by Mlx below; llama.cpp counts only what it processed
 RE_WRITE = re.compile(r"(?<!prompt )eval time =\s*([\d.]+) ms /\s*(\d+) tokens.*?([\d.]+) tokens per second")
 RE_LIVE_R = re.compile(r"prompt processing, n_tokens =\s*(\d+).*?/\s*([\d.]+) tokens per second")
 RE_LIVE_W = re.compile(r"n_gen =\s*(\d+), tg =\s*([\d.]+) t/s")
@@ -32,7 +33,7 @@ HOSTS = {}                       # name -> state
 def host(name):
     h = HOSTS.get(name)
     if h is None:
-        h = HOSTS[name] = {"name": name, "model": "", "since": time.time(), "in_tok": 0, "out_tok": 0, "in_ms": 0.0,
+        h = HOSTS[name] = {"name": name, "model": "", "since": time.time(), "in_tok": 0, "cached_tok": 0, "out_tok": 0, "in_ms": 0.0,
                            "out_ms": 0.0, "requests": 0, "last_write": 0.0, "last_read": 0.0, "live_write": 0.0,
                            "live_read": 0.0, "phase": "idle", "running": {}, "recent": [], "last_seen": 0.0,
                            "write_max": 20, "read_max": 300, "days": {}}
@@ -43,14 +44,14 @@ def day(ts): return time.strftime("%Y-%m-%d", time.localtime(ts))
 
 
 def periods(days, now):
-    """Tokens [read, written] for today, this week (from Monday) and this calendar month, from the per-day counts."""
+    """Tokens [read, written, re-used] for today, this week (from Monday) and this calendar month, from the per-day counts."""
     t = time.localtime(now); today = day(now); month = today[:7]
     monday = day(now - t.tm_wday * 86400)
-    out = {"day": [0, 0], "week": [0, 0], "month": [0, 0]}
-    for d, (i, o) in days.items():
-        if d == today: out["day"][0] += i; out["day"][1] += o
-        if monday <= d <= today: out["week"][0] += i; out["week"][1] += o
-        if d[:7] == month: out["month"][0] += i; out["month"][1] += o
+    out = {"day": [0, 0, 0], "week": [0, 0, 0], "month": [0, 0, 0]}
+    for d, v in days.items():
+        for key, hit in (("day", d == today), ("week", monday <= d <= today), ("month", d[:7] == month)):
+            if hit:
+                for k, n in enumerate(v): out[key][k] += n
     return out
 
 
@@ -71,11 +72,14 @@ def feed(name, line, ts=None):
         elif (m := RE_READ.search(line)):
             ms, n, tps = float(m.group(1)), int(m.group(2)), float(m.group(3))
             h["in_tok"] += n; h["in_ms"] += ms; h["last_read"] = tps
-            h.setdefault("days", {}).setdefault(day(ts), [0, 0])[0] += n
+            c = int(r.group(1)) if (r := RE_REUSED.search(line)) else 0
+            h["cached_tok"] += c
+            d = h.setdefault("days", {}).setdefault(day(ts), [0, 0, 0]); d += [0] * (3 - len(d))
+            d[0] += n; d[2] += c
         elif (m := RE_WRITE.search(line)):
             ms, n, tps = float(m.group(1)), int(m.group(2)), float(m.group(3))
             h["out_tok"] += n; h["out_ms"] += ms; h["last_write"] = tps; h["requests"] += 1
-            h.setdefault("days", {}).setdefault(day(ts), [0, 0])[1] += n
+            h.setdefault("days", {}).setdefault(day(ts), [0, 0, 0])[1] += n
             h["recent"].append([ts, n, round(tps, 1)]); h["recent"] = h["recent"][-400:]
         elif (m := RE_LIVE_R.search(line)):
             h["live_read"] = float(m.group(2)); h["phase"] = "reading prompt"; h["running"].setdefault(sid, ts)
@@ -91,7 +95,7 @@ def snapshot():
             stale = [k for k, t in h["running"].items() if now - t > 3600]
             for k in stale: h["running"].pop(k)
             rec = [r for r in h["recent"] if now - r[0] <= 300]
-            out.append({**{k: h[k] for k in ("name", "model", "since", "in_tok", "out_tok", "requests", "last_write",
+            out.append({**{k: h[k] for k in ("name", "model", "since", "in_tok", "cached_tok", "out_tok", "requests", "last_write",
                                              "last_read", "live_write", "live_read", "write_max", "read_max")},
                         "phase": h["phase"] if h["running"] else "idle", "running": len(h["running"]),
                         "avg_write": round(h["out_tok"] / h["out_ms"] * 1000, 1) if h["out_ms"] else 0,
@@ -210,6 +214,7 @@ class Mlx:
     """Ollama's MLX runner (Apple silicon) logs, per request: 'cache hit total=<prompt tokens> left=<to read>',
     'Prompt processing progress', then 'speculative decode stats iterations=I accepted=A'. Tokens written =
     I + A - 1 (checked against eval_count, Ollama 0.40.21, Dec 2026). Reading time = cache line to last progress line;
+    'left' is what was really read; total - left was re-used from an earlier prompt and is counted apart.
     writing time = from there to the stats line. Returns llama.cpp-style timing lines for feed()."""
     def __init__(self): self.t0 = None
     def line(self, ln):
@@ -226,10 +231,10 @@ class Mlx:
         if (sp := RE_SPEC.search(ln)):
             n_out = max(1, int(sp.group(1)) + int(sp.group(2)) - 1)
             rms, wms = max(1.0, (self.t1 - self.t0) * 1000), max(1.0, (ts - self.t1) * 1000)
-            out = ["print_timing: prompt eval time = %.2f ms / %d tokens ( x, %.2f tokens per second)" % (rms, self.total, self.left / rms * 1000),
+            out = ["print_timing: prompt eval time = %.2f ms / %d tokens ( x, %.2f tokens per second) reused = %d tokens" % (rms, self.left, self.left / rms * 1000, self.total - self.left),
                    "print_timing:        eval time = %.2f ms / %d tokens ( x, %.2f tokens per second)" % (wms, n_out, n_out / wms * 1000),
                    "release: id  0 | task 1 | stop processing"]
-            rec = (ts, self.total, n_out, rms, wms); self.t0 = None
+            rec = (ts, self.left, n_out, rms, wms, self.total - self.left); self.t0 = None
             return out, rec
         return [], None
 
@@ -292,7 +297,7 @@ def pushmlx(name, url, logfile):
 
 
 def scanmlx(logfile):
-    mlx, days, tot = Mlx(), {}, [0, 0, 0, 0.0, 0.0]
+    mlx, days, tot = Mlx(), {}, [0, 0, 0, 0.0, 0.0, 0]
     first = None
     for line in open(logfile, errors="replace"):
         if "print_timing" in line:
@@ -301,10 +306,10 @@ def scanmlx(logfile):
             continue
         _, rec = mlx.line(line)
         if rec:
-            ts, i, o, rms, wms = rec; first = first or ts
-            tot[0] += i; tot[1] += o; tot[2] += 1; tot[3] += rms; tot[4] += wms
-            d = days.setdefault(time.strftime("%Y-%m-%d", time.localtime(ts)), [0, 0, 0]); d[0] += i; d[1] += o; d[2] += 1
-    print(json.dumps({"in_tok": tot[0], "out_tok": tot[1], "requests": tot[2], "in_ms": tot[3], "out_ms": tot[4], "first_mlx": first, "days": days}))
+            ts, i, o, rms, wms, c = rec; first = first or ts
+            tot[0] += i; tot[1] += o; tot[2] += 1; tot[3] += rms; tot[4] += wms; tot[5] += c
+            d = days.setdefault(time.strftime("%Y-%m-%d", time.localtime(ts)), [0, 0, 0, 0]); d[0] += i; d[1] += o; d[2] += 1; d[3] += c
+    print(json.dumps({"in_tok": tot[0], "out_tok": tot[1], "cached_tok": tot[5], "requests": tot[2], "in_ms": tot[3], "out_ms": tot[4], "first_mlx": first, "days": days}))
 
 
 def scandays():

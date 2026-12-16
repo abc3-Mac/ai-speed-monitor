@@ -8,13 +8,13 @@ import AppKit
 
 struct Host: Decodable, Identifiable {
     let name: String; let model: String
-    let in_tok: Double; let out_tok: Double
+    let in_tok: Double; let out_tok: Double; let cached_tok: Double?
     let last_write: Double; let avg_write: Double; let live_write: Double
     let phase: String; let seen_ago: Double?; let recent_n: Int; let recent_out: Double
     let periods: [String: [Double]]?
     var id: String { name }
 }
-struct Price: Decodable { let name: String; let `in`: Double; let out: Double }
+struct Price: Decodable { let name: String; let `in`: Double; let out: Double; let cached: Double? }
 struct Prices: Decodable { let models: [Price] }
 struct StateDoc: Decodable { let hosts: [Host]; let prices: Prices }
 
@@ -39,9 +39,12 @@ func short(_ n: Double) -> String {
 func idle(_ s: Double) -> String { s < 3600 ? String(format: "idle %.0f min", s / 60) : String(format: "idle %.1f h", s / 3600) }
 
 let PERIODS: [(key: String, name: String)] = [("day", "Today"), ("week", "This week"), ("month", "This month"), ("all", "All time")]
-/// Tokens [read, written] of one machine in a period.
-func toks(_ h: Host, _ key: String) -> [Double] { key == "all" ? [h.in_tok, h.out_tok] : (h.periods?[key] ?? [0, 0]) }
-func cost(_ t: [Double], _ p: Price) -> Double { t[0] / 1e6 * p.in + t[1] / 1e6 * p.out }
+/// Tokens [read, written, re-used] of one machine in a period.
+func toks(_ h: Host, _ key: String) -> [Double] {
+    let t = key == "all" ? [h.in_tok, h.out_tok, h.cached_tok ?? 0] : (h.periods?[key] ?? [])
+    return t + Array(repeating: 0, count: max(0, 3 - t.count))
+}
+func cost(_ t: [Double], _ p: Price) -> Double { t[0] / 1e6 * p.in + t[1] / 1e6 * p.out + t[2] / 1e6 * (p.cached ?? p.in) }
 func money(_ v: Double) -> String { v >= 100 ? String(format: "$%.0f", v) : String(format: "$%.2f", v) }
 func tier(_ p: Price) -> String { p.name.replacingOccurrences(of: "Claude ", with: "").components(separatedBy: " ").first ?? p.name }
 let LABEL: CGFloat = 60, TOK: CGFloat = 48
@@ -52,7 +55,7 @@ struct Line: View {
     var body: some View {
         HStack(spacing: 0) {
             Text(label).font(.system(size: 10, weight: bold ? .semibold : .regular)).foregroundStyle(.secondary).frame(width: LABEL, alignment: .leading)
-            Text(short(t[0] + t[1])).font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary).frame(width: TOK, alignment: .trailing)
+            Text(short(t[0] + t[1] + t[2])).font(.system(size: 11)).monospacedDigit().foregroundStyle(.secondary).frame(width: TOK, alignment: .trailing)
             ForEach(prices, id: \.name) { p in
                 Text(money(cost(t, p))).font(.system(size: 11, weight: bold ? .semibold : .regular)).monospacedDigit().frame(maxWidth: .infinity, alignment: .trailing)
             }
@@ -80,7 +83,7 @@ struct Row: View {
                 else { Text(idle(h.seen_ago ?? 0)).font(.system(size: 11)).foregroundStyle(.secondary) }
             }
             if showModel { Text(h.model).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1) }
-            if showTokens { Text("read \(short(t[0])) · wrote \(short(t[1]))").font(.system(size: 10)).foregroundStyle(.secondary) }
+            if showTokens { Text("read \(short(t[0]))\(t[2] > 0 ? " · re-used \(short(t[2]))" : "") · wrote \(short(t[1]))").font(.system(size: 10)).foregroundStyle(.secondary) }
             if showCosts { Line(label: PERIODS.first { $0.key == machinePeriod }?.name ?? "", t: t, prices: prices) }
         }
     }
@@ -109,7 +112,7 @@ struct Panel: View {
                 Text(d.hosts.count == 1 ? "Totals" : "All \(d.hosts.count) machines").font(.system(size: 11, weight: .semibold))
                 VStack(spacing: 4) {
                     ForEach(PERIODS, id: \.key) { p in
-                        Line(label: p.name, t: d.hosts.reduce([0.0, 0.0]) { a, h in let t = toks(h, p.key); return [a[0] + t[0], a[1] + t[1]] }, prices: prices, bold: p.key == "all")
+                        Line(label: p.name, t: d.hosts.reduce([0.0, 0.0, 0.0]) { a, h in let t = toks(h, p.key); return [a[0] + t[0], a[1] + t[1], a[2] + t[2]] }, prices: prices, bold: p.key == "all")
                     }
                 }
             } else { Text("waiting for the monitor…").font(.system(size: 11)).foregroundStyle(.secondary) }

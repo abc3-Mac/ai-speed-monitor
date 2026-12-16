@@ -9,11 +9,11 @@
   },
   "push_hosts": [],
   "prices": {
-    "note": "Anthropic list prices per million tokens (input / output, no caching or batch discount), looked up 3 Nov 2026. Check them before relying on the dollar figures. A local token is not the same work as a Claude token, so read the dollars as a rough comparison.",
+    "note": "Anthropic list prices per million tokens (input / re-used input / output; no batch discount, and no charge added for storing a prompt for re-use), looked up 3 Nov 2026. Check them before relying on the dollar figures. A local token is not the same work as a Claude token, so read the dollars as a rough comparison.",
     "models": [
-      {"name": "Claude Opus 5.5", "in": 4.0, "out": 20.0},
-      {"name": "Claude Sonnet 5.5", "in": 2.0, "out": 10.0},
-      {"name": "Claude Haiku 5.5", "in": 0.1, "out": 0.5}
+      {"name": "Claude Opus 5.5", "in": 4.0, "cached": 0.2, "out": 20.0},
+      {"name": "Claude Sonnet 5.5", "in": 2.0, "cached": 0.1, "out": 10.0},
+      {"name": "Claude Haiku 5.5", "in": 0.1, "cached": 0.01, "out": 0.5}
     ]
   }
 }
